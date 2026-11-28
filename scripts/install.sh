@@ -1,7 +1,7 @@
 #!/usr/bin/env sh
 set -eu
 
-repo_url="https://github.com/ESHAYAT102/skater.git"
+repo_url="https://get.eshayat.com/skater.git"
 binary_name="skater"
 skate_binary_name="skate"
 install_dir="${XDG_BIN_HOME:-${HOME}/.local/bin}"

@@ -25,7 +25,7 @@ Manual install with Go:
 [skate](https://github.com/charmbracelet/skate) is required
 
 ```sh
-git clone https://github.com/ESHAYAT102/skater.git
+git clone https://get.eshayat.com/skater.git
 cd skater
 go build -o "$HOME/.local/bin/skater" .
 ```
@@ -33,13 +33,13 @@ go build -o "$HOME/.local/bin/skater" .
 MacOS and Linux:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/ESHAYAT102/skater/main/scripts/install.sh | sh
+curl -fsSL https://get.eshayat.com/skater/scripts/install.sh | sh
 ```
 
 Windows PowerShell:
 
 ```powershell
-irm https://raw.githubusercontent.com/ESHAYAT102/skater/main/scripts/install.ps1 | iex
+irm https://get.eshayat.com/skater/scripts/install.ps1 | iex
 ```
 
 On macOS and Linux, the binary is installed to:
@@ -63,23 +63,23 @@ The uninstaller removes `skater` from the same user binary directory used by the
 MacOS and Linux:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/ESHAYAT102/skater/main/scripts/uninstall.sh | sh
+curl -fsSL https://get.eshayat.com/skater/scripts/uninstall.sh | sh
 ```
 
 Windows PowerShell:
 
 ```powershell
-irm https://raw.githubusercontent.com/ESHAYAT102/skater/main/scripts/uninstall.ps1 | iex
+irm https://get.eshayat.com/skater/scripts/uninstall.ps1 | iex
 ```
 
 If you also want to remove the `skate` binary that the installer may have installed alongside `skater`, pass the optional flag:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/ESHAYAT102/skater/main/scripts/uninstall.sh | sh -s -- --with-skate
+curl -fsSL https://get.eshayat.com/skater/scripts/uninstall.sh | sh -s -- --with-skate
 ```
 
 ```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/ESHAYAT102/skater/main/scripts/uninstall.ps1))) -WithSkate
+& ([scriptblock]::Create((irm https://get.eshayat.com/skater/scripts/uninstall.ps1))) -WithSkate
 ```
 
 ## Run

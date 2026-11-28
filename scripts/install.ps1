@@ -1,6 +1,6 @@
 $ErrorActionPreference = "Stop"
 
-$RepoUrl = "https://github.com/ESHAYAT102/skater.git"
+$RepoUrl = "https://get.eshayat.com/skater.git"
 $BinaryName = "skater.exe"
 $SkateBinaryName = "skate.exe"
 $InstallDir = Join-Path $HOME ".local\bin"
