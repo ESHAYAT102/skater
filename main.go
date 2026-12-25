@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"strconv"
@@ -11,6 +12,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/atotto/clipboard"
 	"github.com/charmbracelet/bubbles/help"
 	"github.com/charmbracelet/bubbles/key"
 	"github.com/charmbracelet/bubbles/spinner"
@@ -27,6 +29,8 @@ const (
 	focusCount
 
 	tableCellHorizontalFrameSize = 4
+
+	quotedValueHint = `Editing a quoted value: use \n for line breaks and \t for tabs.`
 )
 
 type keyMap struct {
@@ -76,8 +80,15 @@ type deleteMsg struct {
 	err error
 }
 
+type pasteErrMsg struct {
+	err error
+}
+
 type model struct {
-	keyInput    textinput.Model
+	keyInput textinput.Model
+	// editKey is the exact stored key being edited, until the key input changes.
+	// The input may show it differently, for example without control characters.
+	editKey     string
 	valueInput  textinput.Model
 	quotedValue bool
 	table       table.Model
@@ -207,6 +218,14 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 
+		if m.focus != tableFocus && key.Matches(msg, textinput.DefaultKeyMap.Paste) {
+			return m, pasteCmd
+		}
+		if m.focus == valueFocus && msg.Paste && m.pasteValue(string(msg.Runes)) {
+			m.resize()
+			return m, nil
+		}
+
 		if m.focus == tableFocus {
 			switch {
 			case key.Matches(msg, keys.Refresh):
@@ -227,6 +246,10 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 
+	case pasteErrMsg:
+		m.status = "paste failed: " + msg.err.Error()
+		return m, nil
+
 	case listMsg:
 		m.loading = false
 		if msg.err != nil {
@@ -238,6 +261,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.rawStale = false
 		m.resize()
 		m.status = fmt.Sprintf("%d keys", len(msg.rows))
+		if m.quotedValue {
+			m.status = quotedValueHint
+		}
 		return m, nil
 
 	case setMsg:
@@ -248,7 +274,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.status = "saved " + msg.key
-		m.keyInput.SetValue("")
+		m.setKeyInput("")
 		m.setValueInput("")
 		m.loading = true
 		return m, tea.Batch(loadRowsCmd(), m.spinner.Tick)
@@ -260,8 +286,8 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.status = "delete failed: " + msg.err.Error()
 			return m, nil
 		}
-		if m.keyInput.Value() == msg.key {
-			m.keyInput.SetValue("")
+		if m.targetKey() == msg.key {
+			m.setKeyInput("")
 			m.setValueInput("")
 		}
 		m.status = "deleted " + msg.key
@@ -272,7 +298,11 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch m.focus {
 	case keyFocus:
 		var cmd tea.Cmd
+		before := m.keyInput.Value()
 		m.keyInput, cmd = m.keyInput.Update(msg)
+		if m.keyInput.Value() != before {
+			m.editKey = ""
+		}
 		m.resize()
 		cmds = append(cmds, cmd)
 	case valueFocus:
@@ -334,7 +364,7 @@ func (m *model) setFocus(next int) {
 }
 
 func (m model) save() (tea.Model, tea.Cmd) {
-	key := strings.TrimSpace(m.keyInput.Value())
+	key := m.targetKey()
 	if key == "" {
 		m.status = "key is required"
 		return m, nil
@@ -484,40 +514,149 @@ func (m *model) fillInputsFromSelection() {
 	if len(row) < 1 {
 		return
 	}
-	m.keyInput.SetValue(row[0])
+	m.setKeyInput(row[0])
 	m.setValueInput(m.raw[row[0]])
 	m.status = "editing " + row[0]
 	if m.quotedValue {
-		m.status = `Editing a quoted value: use \n for line breaks and \t for tabs.`
+		m.status = quotedValueHint
 	}
 	m.resize()
 }
 
+func (m *model) setKeyInput(key string) {
+	m.keyInput.SetValue(key)
+	m.keyInput.CursorEnd()
+	m.editKey = key
+}
+
+// targetKey returns the key to save to. Stored keys are used exactly as they
+// are; surrounding spaces are only dropped from new ones.
+func (m model) targetKey() string {
+	if m.editKey != "" {
+		return m.editKey
+	}
+	key := m.keyInput.Value()
+	if _, exists := m.raw[key]; exists {
+		return key
+	}
+	return strings.TrimSpace(key)
+}
+
 func (m *model) setValueInput(value string) {
-	// The text input drops or replaces control characters and U+FFFD.
-	m.quotedValue = !utf8.ValidString(value) || strings.ContainsFunc(value, func(r rune) bool {
-		return r == utf8.RuneError || unicode.IsControl(r)
-	})
+	m.quotedValue = needsQuoting(value)
 	if m.quotedValue {
-		value = strings.ReplaceAll(strconv.Quote(value), "\uFFFD", `\ufffd`)
+		value = `"` + escapeValue(value) + `"`
 	}
 	m.valueInput.SetValue(value)
 }
 
+// needsQuoting reports whether the text input would drop or replace part of
+// value, which it does for control characters and U+FFFD.
+func needsQuoting(value string) bool {
+	return !utf8.ValidString(value) || strings.ContainsFunc(value, func(r rune) bool {
+		return r == utf8.RuneError || unicode.IsControl(r)
+	})
+}
+
+// escapeValue escapes value for use between double quotes.
+func escapeValue(value string) string {
+	quoted := strconv.Quote(value)
+	return strings.ReplaceAll(quoted[1:len(quoted)-1], "\uFFFD", `\ufffd`)
+}
+
+// pasteValue inserts text at the cursor of the value input, escaping it when
+// the value is quoted and switching to a quoted value when text needs it. It
+// returns false if the text input can handle the paste itself.
+func (m *model) pasteValue(text string) bool {
+	// Many terminals send line breaks in pasted text as carriage returns.
+	text = strings.ReplaceAll(text, "\r\n", "\n")
+	text = strings.ReplaceAll(text, "\r", "\n")
+	if text == "" || (!m.quotedValue && !needsQuoting(text)) {
+		return false
+	}
+
+	value := []rune(m.valueInput.Value())
+	pos := m.valueInput.Position()
+	var head, tail string
+	if m.quotedValue {
+		pos = quotedInsertPosition(value, pos)
+		head, tail = string(value[:pos]), string(value[pos:])
+	} else {
+		head = `"` + escapeValue(string(value[:pos]))
+		tail = escapeValue(string(value[pos:])) + `"`
+	}
+	head += escapeValue(text)
+
+	m.quotedValue = true
+	m.valueInput.SetValue(head + tail)
+	m.valueInput.SetCursor(utf8.RuneCountInString(head))
+	m.status = quotedValueHint
+	return true
+}
+
+// quotedInsertPosition returns the first position at or after pos that is
+// between the quotes and not inside an escape sequence.
+func quotedInsertPosition(value []rune, pos int) int {
+	if len(value) == 0 || value[0] != '"' {
+		return pos
+	}
+	i := 1
+	rest := string(value[1:])
+	for i < pos && rest != "" {
+		if rest == `"` {
+			break
+		}
+		_, _, tail, err := strconv.UnquoteChar(rest, '"')
+		if err != nil {
+			_, size := utf8.DecodeRuneInString(rest)
+			rest = rest[size:]
+			i++
+			continue
+		}
+		i += utf8.RuneCountInString(rest[:len(rest)-len(tail)])
+		rest = tail
+	}
+	return i
+}
+
+// pasteCmd reads the clipboard and delivers it like a paste from the terminal.
+func pasteCmd() tea.Msg {
+	text, err := clipboard.ReadAll()
+	if err != nil {
+		return pasteErrMsg{err: err}
+	}
+	return tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(text), Paste: true}
+}
+
+// runSkate returns only what skate writes to stdout. Its stderr is used for
+// the error, so warnings never end up in a key or value.
+func runSkate(stdin io.Reader, args ...string) ([]byte, error) {
+	var stdout, stderr bytes.Buffer
+	cmd := exec.Command("skate", args...)
+	cmd.Stdin = stdin
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return nil, commandErr(err, stderr.Bytes())
+	}
+	return stdout.Bytes(), nil
+}
+
 func loadRowsCmd() tea.Cmd {
 	return func() tea.Msg {
-		out, err := exec.Command("skate", "list", "--keys-only").CombinedOutput()
+		out, err := runSkate(nil, "list", "--keys-only")
 		if err != nil {
-			return listMsg{err: commandErr(err, out)}
+			return listMsg{err: err}
 		}
 
 		keys := parseKeys(out)
 		rows := make([]table.Row, 0, len(keys))
 		rawValues := make(map[string]string, len(keys))
 		for _, key := range keys {
-			valueOut, err := exec.Command("skate", "get", key).CombinedOutput()
+			// "--" keeps keys that start with a dash from being read as options.
+			valueOut, err := runSkate(nil, "get", "--", key)
 			if err != nil {
-				return listMsg{err: commandErr(err, valueOut)}
+				return listMsg{err: err}
 			}
 			value := string(valueOut)
 			rawValues[key] = value
@@ -530,23 +669,15 @@ func loadRowsCmd() tea.Cmd {
 
 func setCmd(key string, value string) tea.Cmd {
 	return func() tea.Msg {
-		cmd := exec.Command("skate", "set", key)
-		cmd.Stdin = strings.NewReader(value)
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			return setMsg{key: key, err: commandErr(err, out)}
-		}
-		return setMsg{key: key}
+		_, err := runSkate(strings.NewReader(value), "set", "--", key)
+		return setMsg{key: key, err: err}
 	}
 }
 
 func deleteCmd(key string) tea.Cmd {
 	return func() tea.Msg {
-		out, err := exec.Command("skate", "delete", key).CombinedOutput()
-		if err != nil {
-			return deleteMsg{key: key, err: commandErr(err, out)}
-		}
-		return deleteMsg{key: key}
+		_, err := runSkate(nil, "delete", "--", key)
+		return deleteMsg{key: key, err: err}
 	}
 }
 
