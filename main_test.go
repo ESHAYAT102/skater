@@ -1,12 +1,33 @@
 package main
 
 import (
+	"errors"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/charmbracelet/bubbles/table"
+	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 )
+
+func TestEditMultilineValuePreservesStoredBytes(t *testing.T) {
+	m := newModel()
+	value := "first\\path\r\n\tsecond\n"
+	m.raw["key"] = value
+	m.table.SetRows([]table.Row{{"key", displayValue(value)}})
+	m.fillInputsFromSelection()
+	if !m.quotedValue || m.valueInput.Value() != strconv.Quote(value) {
+		t.Fatalf("editor did not preserve the value: %q", m.valueInput.Value())
+	}
+	if next, cmd := m.save(); cmd != nil || next.(model).status != "no changes to key" {
+		t.Fatal("unchanged value should not be rewritten")
+	}
+	m.valueInput.SetValue(`"an invalid \x escape"`)
+	if next, cmd := m.save(); cmd != nil || !strings.HasPrefix(next.(model).status, "save failed:") {
+		t.Fatal("invalid escapes should not be saved")
+	}
+}
 
 func TestParseKeys(t *testing.T) {
 	keys := parseKeys([]byte("alpha\nbeta\n"))
@@ -121,5 +142,65 @@ func TestResizeTableHeightGrowsWithRowsAndCapsAtThirtyTwo(t *testing.T) {
 
 	if got := lipgloss.Height(m.table.View()); got != 32 {
 		t.Fatalf("table height = %d, expected 32", got)
+	}
+}
+
+func press(m model, msg tea.KeyMsg) model {
+	next, _ := m.Update(msg)
+	return next.(model)
+}
+
+func selectValue(m *model, value string) {
+	m.raw = map[string]string{"key": value}
+	m.table.SetRows([]table.Row{{"key", displayValue(value)}})
+	m.table.SetCursor(0)
+	m.fillInputsFromSelection()
+}
+
+func TestReplacementCharacterSurvivesEditing(t *testing.T) {
+	for _, value := range []string{"a\uFFFDb", "a\uFFFD\\\n\xff"} {
+		m := newModel()
+		selectValue(&m, value)
+		if next, cmd := m.save(); cmd != nil || next.(model).status != "no changes to key" {
+			t.Fatalf("opening and saving %q would change it: %q", value, m.valueInput.Value())
+		}
+	}
+}
+
+func TestUnchangedCheckIgnoresOutdatedValues(t *testing.T) {
+	m := newModel()
+	next, _ := m.Update(listMsg{rawValues: map[string]string{"key": "old"}})
+	m = next.(model)
+	m.keyInput.SetValue("key")
+	m.setValueInput("new")
+	next, _ = m.save()
+	next, _ = next.(model).Update(setMsg{key: "key"})
+	next, _ = next.(model).Update(listMsg{err: errors.New("locked")})
+	m = next.(model)
+	m.keyInput.SetValue("key")
+	m.setValueInput("old")
+	if _, cmd := m.save(); cmd == nil {
+		t.Fatal("restoring the old value should be saved")
+	}
+}
+
+func TestQuotedModeEndsWithPlainValues(t *testing.T) {
+	m := newModel()
+	selectValue(&m, "one\ntwo")
+	selectValue(&m, `"plain\n"`)
+	if m.quotedValue || strings.Contains(m.status, "quoted") {
+		t.Fatalf("plain value still treated as quoted: %q", m.status)
+	}
+
+	selectValue(&m, "one\ntwo")
+	m.setFocus(valueFocus)
+	m.valueInput.CursorEnd()
+	m = press(m, tea.KeyMsg{Type: tea.KeyCtrlU})
+	if m.quotedValue || strings.Contains(m.status, "quoted") {
+		t.Fatalf("cleared value still treated as quoted: %q", m.status)
+	}
+	m = press(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("plain")})
+	if _, cmd := m.save(); cmd == nil {
+		t.Fatal("plain replacement should be saved")
 	}
 }

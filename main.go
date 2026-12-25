@@ -6,7 +6,10 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/charmbracelet/bubbles/help"
 	"github.com/charmbracelet/bubbles/key"
@@ -74,11 +77,12 @@ type deleteMsg struct {
 }
 
 type model struct {
-	keyInput   textinput.Model
-	valueInput textinput.Model
-	table      table.Model
-	help       help.Model
-	spinner    spinner.Model
+	keyInput    textinput.Model
+	valueInput  textinput.Model
+	quotedValue bool
+	table       table.Model
+	help        help.Model
+	spinner     spinner.Model
 
 	focus   int
 	width   int
@@ -86,6 +90,8 @@ type model struct {
 	loading bool
 	status  string
 	raw     map[string]string
+	// rawStale is set once a write starts, until the values are listed again.
+	rawStale bool
 
 	keyColumnWidth   int
 	valueColumnWidth int
@@ -215,6 +221,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 				key := row[0]
 				m.loading = true
+				m.rawStale = true
 				m.status = "deleting " + key
 				return m, tea.Batch(deleteCmd(key), m.spinner.Tick)
 			}
@@ -228,31 +235,34 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.table.SetRows(msg.rows)
 		m.raw = msg.rawValues
+		m.rawStale = false
 		m.resize()
 		m.status = fmt.Sprintf("%d keys", len(msg.rows))
 		return m, nil
 
 	case setMsg:
 		m.loading = false
+		m.rawStale = true
 		if msg.err != nil {
 			m.status = "save failed: " + msg.err.Error()
 			return m, nil
 		}
 		m.status = "saved " + msg.key
 		m.keyInput.SetValue("")
-		m.valueInput.SetValue("")
+		m.setValueInput("")
 		m.loading = true
 		return m, tea.Batch(loadRowsCmd(), m.spinner.Tick)
 
 	case deleteMsg:
 		m.loading = false
+		m.rawStale = true
 		if msg.err != nil {
 			m.status = "delete failed: " + msg.err.Error()
 			return m, nil
 		}
 		if m.keyInput.Value() == msg.key {
 			m.keyInput.SetValue("")
-			m.valueInput.SetValue("")
+			m.setValueInput("")
 		}
 		m.status = "deleted " + msg.key
 		m.loading = true
@@ -268,6 +278,10 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case valueFocus:
 		var cmd tea.Cmd
 		m.valueInput, cmd = m.valueInput.Update(msg)
+		if m.quotedValue && m.valueInput.Value() == "" {
+			m.quotedValue = false
+			m.status = "Value cleared: now editing plain text."
+		}
 		m.resize()
 		cmds = append(cmds, cmd)
 	case tableFocus:
@@ -325,9 +339,23 @@ func (m model) save() (tea.Model, tea.Cmd) {
 		m.status = "key is required"
 		return m, nil
 	}
+	value := m.valueInput.Value()
+	if m.quotedValue {
+		decoded, err := strconv.Unquote(value)
+		if err != nil || !strings.HasPrefix(value, `"`) {
+			m.status = "save failed: enter a double-quoted value with valid escapes"
+			return m, nil
+		}
+		value = decoded
+	}
+	if current, exists := m.raw[key]; exists && !m.rawStale && current == value {
+		m.status = "no changes to " + key
+		return m, nil
+	}
 	m.loading = true
+	m.rawStale = true
 	m.status = "saving " + key
-	return m, tea.Batch(setCmd(key, m.valueInput.Value()), m.spinner.Tick)
+	return m, tea.Batch(setCmd(key, value), m.spinner.Tick)
 }
 
 func (m *model) resize() {
@@ -457,8 +485,23 @@ func (m *model) fillInputsFromSelection() {
 		return
 	}
 	m.keyInput.SetValue(row[0])
-	m.valueInput.SetValue(m.raw[row[0]])
+	m.setValueInput(m.raw[row[0]])
+	m.status = "editing " + row[0]
+	if m.quotedValue {
+		m.status = `Editing a quoted value: use \n for line breaks and \t for tabs.`
+	}
 	m.resize()
+}
+
+func (m *model) setValueInput(value string) {
+	// The text input drops or replaces control characters and U+FFFD.
+	m.quotedValue = !utf8.ValidString(value) || strings.ContainsFunc(value, func(r rune) bool {
+		return r == utf8.RuneError || unicode.IsControl(r)
+	})
+	if m.quotedValue {
+		value = strings.ReplaceAll(strconv.Quote(value), "\uFFFD", `\ufffd`)
+	}
+	m.valueInput.SetValue(value)
 }
 
 func loadRowsCmd() tea.Cmd {
