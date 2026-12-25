@@ -95,3 +95,5 @@ skater
 - `d`: delete selected row
 - `r`: refresh
 - `q` or `ctrl+c`: quit
+
+Pasting text with line breaks or tabs switches the value to a quoted form, where `\n` is a line break and `\t` is a tab.
