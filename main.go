@@ -6,7 +6,10 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/charmbracelet/bubbles/help"
 	"github.com/charmbracelet/bubbles/key"
@@ -74,11 +77,12 @@ type deleteMsg struct {
 }
 
 type model struct {
-	keyInput   textinput.Model
-	valueInput textinput.Model
-	table      table.Model
-	help       help.Model
-	spinner    spinner.Model
+	keyInput    textinput.Model
+	valueInput  textinput.Model
+	quotedValue bool
+	table       table.Model
+	help        help.Model
+	spinner     spinner.Model
 
 	focus   int
 	width   int
@@ -240,7 +244,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.status = "saved " + msg.key
 		m.keyInput.SetValue("")
-		m.valueInput.SetValue("")
+		m.setValueInput("")
 		m.loading = true
 		return m, tea.Batch(loadRowsCmd(), m.spinner.Tick)
 
@@ -252,7 +256,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if m.keyInput.Value() == msg.key {
 			m.keyInput.SetValue("")
-			m.valueInput.SetValue("")
+			m.setValueInput("")
 		}
 		m.status = "deleted " + msg.key
 		m.loading = true
@@ -325,9 +329,22 @@ func (m model) save() (tea.Model, tea.Cmd) {
 		m.status = "key is required"
 		return m, nil
 	}
+	value := m.valueInput.Value()
+	if m.quotedValue {
+		decoded, err := strconv.Unquote(value)
+		if err != nil || !strings.HasPrefix(value, `"`) {
+			m.status = "save failed: enter a double-quoted value with valid escapes"
+			return m, nil
+		}
+		value = decoded
+	}
+	if current, exists := m.raw[key]; exists && current == value {
+		m.status = "no changes to " + key
+		return m, nil
+	}
 	m.loading = true
 	m.status = "saving " + key
-	return m, tea.Batch(setCmd(key, m.valueInput.Value()), m.spinner.Tick)
+	return m, tea.Batch(setCmd(key, value), m.spinner.Tick)
 }
 
 func (m *model) resize() {
@@ -457,8 +474,19 @@ func (m *model) fillInputsFromSelection() {
 		return
 	}
 	m.keyInput.SetValue(row[0])
-	m.valueInput.SetValue(m.raw[row[0]])
+	m.setValueInput(m.raw[row[0]])
+	if m.quotedValue {
+		m.status = `Editing a quoted value: use \n for line breaks and \t for tabs.`
+	}
 	m.resize()
+}
+
+func (m *model) setValueInput(value string) {
+	m.quotedValue = !utf8.ValidString(value) || strings.ContainsFunc(value, unicode.IsControl)
+	if m.quotedValue {
+		value = strconv.Quote(value)
+	}
+	m.valueInput.SetValue(value)
 }
 
 func loadRowsCmd() tea.Cmd {

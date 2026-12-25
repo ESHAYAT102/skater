@@ -1,12 +1,31 @@
 package main
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/charmbracelet/bubbles/table"
 	"github.com/charmbracelet/lipgloss"
 )
+
+func TestEditMultilineValuePreservesStoredBytes(t *testing.T) {
+	m := newModel()
+	value := "first\\path\r\n\tsecond\n"
+	m.raw["key"] = value
+	m.table.SetRows([]table.Row{{"key", displayValue(value)}})
+	m.fillInputsFromSelection()
+	if !m.quotedValue || m.valueInput.Value() != strconv.Quote(value) {
+		t.Fatalf("editor did not preserve the value: %q", m.valueInput.Value())
+	}
+	if next, cmd := m.save(); cmd != nil || next.(model).status != "no changes to key" {
+		t.Fatal("unchanged value should not be rewritten")
+	}
+	m.valueInput.SetValue(`"an invalid \x escape"`)
+	if next, cmd := m.save(); cmd != nil || !strings.HasPrefix(next.(model).status, "save failed:") {
+		t.Fatal("invalid escapes should not be saved")
+	}
+}
 
 func TestParseKeys(t *testing.T) {
 	keys := parseKeys([]byte("alpha\nbeta\n"))
